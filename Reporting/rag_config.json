@@ -1,0 +1,6 @@
+{
+  "max_http_failure_rate_exclusive": 0.01,
+  "min_check_success_rate": 1.0,
+  "p95_amber_ms": null,
+  "p95_red_ms": null
+}
