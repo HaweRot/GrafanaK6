@@ -1,88 +1,64 @@
 
-# ============================================================
-# Workflow: QuickPizza Performance Test
-# Repository: HaweRot/GrafanaK6
-# Purpose: Execute a manually triggered k6 performance test
-# ============================================================
-
 name: QuickPizza Performance Test
 
-# ------------------------------------------------------------
-# SECTION 1: Workflow trigger and input parameters
-# ------------------------------------------------------------
-
+# Manual execution with configurable workload parameters.
 on:
   workflow_dispatch:
     inputs:
       vus:
-        description: 'Number of concurrent virtual users'
-        required: true
+        description: Concurrent virtual users (1–10)
         default: '10'
+        required: true
         type: string
 
       duration:
-        description: 'Test duration (e.g. 10s, 1m, 5m)'
-        required: true
+        description: Duration in seconds (1s–10s)
         default: '10s'
+        required: true
         type: string
 
-# Grant only the repository permissions required.
+# Minimum required GitHub permissions.
 permissions:
   contents: read
-
-# ------------------------------------------------------------
-# SECTION 2: Define the performance test job
-# ------------------------------------------------------------
 
 jobs:
   performance-test:
 
-    name: Execute QuickPizza k6 Test
-
-    # Use a GitHub-hosted Linux runner.
     runs-on: ubuntu-latest
 
-    # Maximum allowed workflow job runtime.
     timeout-minutes: 10
 
     steps:
 
-      # STEP 1: Download the repository to the runner.
-      - name: Checkout GitHub repository
-        uses: actions/checkout@v4
+      # STEP 1: Checkout the GitHub repository.
+      - uses: actions/checkout@v4
 
-      # STEP 2: Install Grafana k6 on the runner.
-      - name: Install Grafana k6
-        uses: grafana/setup-k6-action@v1
+      # STEP 2: Install Grafana k6.
+      - uses: grafana/setup-k6-action@v1
 
-      # STEP 3: Verify that k6 was installed.
-      - name: Verify k6 installation
-        run: k6 version
+      # STEP 3: Install Python for results analysis.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      # STEP 4: Create a folder for test results.
-      - name: Create results directory
-        run: mkdir -p results
-
-      # STEP 5: Execute the performance test.
-      - name: Execute QuickPizza performance test
-        id: k6-test
-        shell: bash
+      # STEP 4: Execute the k6 performance test.
+      - name: Execute k6 and capture exit code
+        id: k6
         env:
           TEST_VUS: ${{ inputs.vus }}
           TEST_DURATION: ${{ inputs.duration }}
+        shell: bash
         run: |
-          set -o pipefail
+          mkdir -p results
 
-          # Validate the supplied workload parameters.
-          [[ "$TEST_VUS" =~ ^[1-9][0-9]*$ ]] || exit 1
-          [[ "$TEST_DURATION" =~ ^[1-9][0-9]*[smh]$ ]] || exit 1
+          # Restrict workload against the public demo site.
+          [[ "$TEST_VUS" =~ ^([1-9]|10)$ ]] || exit 1
+          [[ "$TEST_DURATION" =~ ^([1-9]|10)s$ ]] || exit 1
 
-          echo "========================================"
-          echo "Starting QuickPizza performance test"
-          echo "Virtual users: $TEST_VUS"
-          echo "Duration: $TEST_DURATION"
-          echo "GitHub Run ID: $GITHUB_RUN_ID"
-          echo "========================================"
+          k6 version
+
+          # Capture the k6 status even if thresholds fail.
+          set +e
 
           k6 run \
             --vus "$TEST_VUS" \
@@ -92,9 +68,43 @@ jobs:
             K6Scripts/quickpizza.js \
             2>&1 | tee results/k6-execution.log
 
-      # STEP 6: Preserve the results even if thresholds fail.
-      - name: Upload performance test results
-        if: always()
+          # Capture exit codes from k6 and tee.
+          statuses=("${PIPESTATUS[@]}")
+
+          set -e
+
+          # Publish the actual k6 exit code.
+          echo "exit_code=${statuses[0]}" >> "$GITHUB_OUTPUT"
+
+          # Detect execution log writing failures.
+          if [[ "${statuses[1]}" != 0 ]]; then
+            exit 1
+          fi
+
+          # Preserve the original k6 result.
+          exit "${statuses[0]}"
+
+      # STEP 5: Analyse the results and generate reports.
+      - name: Analyse performance results
+        if: ${{ !cancelled() }}
+        env:
+          TEST_VUS: ${{ inputs.vus }}
+          TEST_DURATION: ${{ inputs.duration }}
+          K6_EXIT: ${{ steps.k6.outputs.exit_code }}
+        run: |
+          python Reporting/analyse_k6_results.py \
+            --summary results/k6-summary.json \
+            --log results/k6-execution.log \
+            --config Reporting/rag_config.json \
+            --output results \
+            --vus "$TEST_VUS" \
+            --duration "$TEST_DURATION" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --k6-exit-code "${K6_EXIT:-1}"
+
+      # STEP 6: Preserve results even if analysis fails.
+      - name: Upload raw results and reports
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: QuickPizza-Results-${{ github.run_id }}-${{ github.run_attempt }}
