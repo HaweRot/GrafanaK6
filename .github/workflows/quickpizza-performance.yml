@@ -1,7 +1,4 @@
-
 name: QuickPizza Performance Test
-
-# Manual execution with configurable workload parameters.
 on:
   workflow_dispatch:
     inputs:
@@ -10,38 +7,23 @@ on:
         default: '10'
         required: true
         type: string
-
       duration:
         description: Duration in seconds (1s–10s)
         default: '10s'
         required: true
         type: string
-
-# Minimum required GitHub permissions.
 permissions:
   contents: read
-
 jobs:
   performance-test:
-
     runs-on: ubuntu-latest
-
     timeout-minutes: 10
-
     steps:
-
-      # STEP 1: Checkout the GitHub repository.
       - uses: actions/checkout@v4
-
-      # STEP 2: Install Grafana k6.
       - uses: grafana/setup-k6-action@v1
-
-      # STEP 3: Install Python for results analysis.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      # STEP 4: Execute the k6 performance test.
       - name: Execute k6 and capture exit code
         id: k6
         env:
@@ -50,41 +32,19 @@ jobs:
         shell: bash
         run: |
           mkdir -p results
-
-          # Restrict workload against the public demo site.
           [[ "$TEST_VUS" =~ ^([1-9]|10)$ ]] || exit 1
           [[ "$TEST_DURATION" =~ ^([1-9]|10)s$ ]] || exit 1
-
           k6 version
-
-          # Capture the k6 status even if thresholds fail.
+          # Capture the k6 status even if a threshold fails.
           set +e
-
-          k6 run \
-            --vus "$TEST_VUS" \
-            --duration "$TEST_DURATION" \
-            --summary-export=results/k6-summary.json \
-            --no-color \
-            K6Scripts/quickpizza.js \
-            2>&1 | tee results/k6-execution.log
-
-          # Capture exit codes from k6 and tee.
+          k6 run --vus "$TEST_VUS" --duration "$TEST_DURATION" \
+            --summary-export=results/k6-summary.json --no-color \
+            K6Scripts/quickpizza.js 2>&1 | tee results/k6-execution.log
           statuses=("${PIPESTATUS[@]}")
-
           set -e
-
-          # Publish the actual k6 exit code.
           echo "exit_code=${statuses[0]}" >> "$GITHUB_OUTPUT"
-
-          # Detect execution log writing failures.
-          if [[ "${statuses[1]}" != 0 ]]; then
-            exit 1
-          fi
-
-          # Preserve the original k6 result.
+          if [[ "${statuses[1]}" != 0 ]]; then exit 1; fi
           exit "${statuses[0]}"
-
-      # STEP 5: Analyse the results and generate reports.
       - name: Analyse performance results
         if: ${{ !cancelled() }}
         env:
@@ -93,16 +53,10 @@ jobs:
           K6_EXIT: ${{ steps.k6.outputs.exit_code }}
         run: |
           python Reporting/analyse_k6_results.py \
-            --summary results/k6-summary.json \
-            --log results/k6-execution.log \
-            --config Reporting/rag_config.json \
-            --output results \
-            --vus "$TEST_VUS" \
-            --duration "$TEST_DURATION" \
-            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --k6-exit-code "${K6_EXIT:-1}"
-
-      # STEP 6: Preserve results even if analysis fails.
+            --summary results/k6-summary.json --log results/k6-execution.log \
+            --config Reporting/rag_config.json --output results \
+            --vus "$TEST_VUS" --duration "$TEST_DURATION" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --k6-exit-code "${K6_EXIT:-1}"
       - name: Upload raw results and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -111,3 +65,22 @@ jobs:
           path: results/
           retention-days: 30
           if-no-files-found: warn
+      # Send notifications even when k6 or analysis failed.
+      - name: Send HTML performance email
+        if: ${{ !cancelled() }}
+        env:
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          SMTP_SECURITY: ${{ vars.SMTP_SECURITY }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+          UPSTREAM_FAILED: ${{ failure() }}
+        shell: bash
+        run: |
+          args=()
+          if [[ "$UPSTREAM_FAILED" == "true" ]]; then args+=(--upstream-failed); fi
+          python Reporting/send_performance_email.py \
+            --results results \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${args[@]}"
