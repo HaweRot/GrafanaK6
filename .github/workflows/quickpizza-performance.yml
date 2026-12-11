@@ -76,46 +76,11 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
           SMTP_TO: ${{ secrets.SMTP_TO }}
-          
-      # STEP 7: Automatically distribute the performance report.
-      # Execute even if k6 or performance analysis failed.
-      - name: Send HTML performance email
-
-        if: ${{ !cancelled() }}
-
-        env:
-
-          # Non-sensitive SMTP configuration.
-          SMTP_HOST: ${{ vars.SMTP_HOST }}
-          SMTP_PORT: ${{ vars.SMTP_PORT }}
-          SMTP_SECURITY: ${{ vars.SMTP_SECURITY }}
-
-          # Sensitive SMTP credentials.
-          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-
-          # Email sender and recipient configuration.
-          SMTP_FROM: ${{ secrets.SMTP_FROM }}
-          SMTP_TO: ${{ secrets.SMTP_TO }}
-
-          # Detect failure in preceding workflow steps.
           UPSTREAM_FAILED: ${{ job.status == 'failure' }}
-
         shell: bash
-
         run: |
-          # Prepare optional Python arguments.
           args=()
-
-          # Prevent misleading GREEN notifications
-          # when an upstream workflow step has failed.
-          if [[ "$UPSTREAM_FAILED" == "true" ]]; then
-            args+=(--upstream-failed)
-          fi
-
-          # Execute the email reporting engine.
+          if [[ "$UPSTREAM_FAILED" == "true" ]]; then args+=(--upstream-failed); fi
           python Reporting/send_performance_email.py \
             --results results \
-            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            "${args[@]}"
-
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${args[@]}"
